@@ -162,7 +162,9 @@ export const customerBasicRegistration = async (req, res) => {
     const isSalesDepartment = userDepartment === "SALES";
     const isFinanceDepartment = userDepartment === "FINANCE" || userEmployeeType === "SUPERADMIN";
 
-    if (draftCustomerId && !mongoose.Types.ObjectId.isValid(draftCustomerId)) {
+    const effectiveDraftId = draftCustomerId || req.body.draftId || req.body.draftEmployeeId || req.query?.draftId;
+
+    if (effectiveDraftId && !mongoose.Types.ObjectId.isValid(effectiveDraftId)) {
       return sendErrorResponse(res, 400, "INVALID_ID", "Invalid draft customer ID format");
     }
 
@@ -307,14 +309,19 @@ export const customerBasicRegistration = async (req, res) => {
     }
 
     // Validate creditDays
-    if (creditDaysRefId && creditDays) {
+    if (creditDaysRefId && creditDays !== undefined && creditDays !== null && creditDays !== '') {
       const creditDayDoc = await CreditDay.findById(creditDaysRefId);
       if (!creditDayDoc) {
         return sendErrorResponse(res, 404, "INVALID_REF_ID", `CreditDays with refId ${creditDaysRefId} does not exist`);
       }
-      if (creditDayDoc.days.toString() !== creditDays.toString()) {
-        return sendErrorResponse(res, 400, "NAME_MISMATCH", `Incorrect creditDays value for refId ${creditDaysRefId}. Expected: ${creditDayDoc.days}, Received: ${creditDays}`);
+      let receivedCreditDays = creditDays;
+      if (typeof creditDays === 'object' && creditDays !== null) {
+        receivedCreditDays = creditDays.days !== undefined ? creditDays.days : (creditDays.name !== undefined ? creditDays.name : creditDays.value);
       }
+      if (creditDayDoc.days.toString() !== (receivedCreditDays !== undefined && receivedCreditDays !== null ? receivedCreditDays.toString() : '')) {
+        return sendErrorResponse(res, 400, "NAME_MISMATCH", `Incorrect creditDays value for refId ${creditDaysRefId}. Expected: ${creditDayDoc.days}, Received: ${receivedCreditDays}`);
+      }
+      creditDays = creditDayDoc.days.toString();
     }
 
     // Validate gstType
@@ -481,17 +488,39 @@ export const customerBasicRegistration = async (req, res) => {
 
     const customer = await Customer.create(customerData);
 
-    if (draftCustomerId) {
+    if (effectiveDraftId) {
       try {
-        const deletedDraft = await customerDraftSchema.findByIdAndDelete(draftCustomerId);
+        const deletedDraft = await customerDraftSchema.findByIdAndDelete(effectiveDraftId);
         if (deletedDraft) {
-          console.log(`Draft customer ${draftCustomerId} deleted successfully`);
+          console.log(`Draft customer ${effectiveDraftId} deleted successfully`);
         } else {
-          console.warn(`Draft customer ${draftCustomerId} not found for deletion`);
+          console.warn(`Draft customer ${effectiveDraftId} not found for direct ID deletion`);
         }
       } catch (draftError) {
-        console.error(`Error deleting draft customer ${draftCustomerId}:`, draftError);
+        console.error(`Error deleting draft customer ${effectiveDraftId}:`, draftError);
       }
+    }
+
+    // Also delete any existing drafts for this customer (by businessEmail or shopName + ownerName) in this tenant
+    try {
+      const orCleanup = [];
+      if (customer.businessEmail) {
+        orCleanup.push({ businessEmail: customer.businessEmail.toLowerCase() });
+      }
+      if (customer.shopName && customer.ownerName) {
+        orCleanup.push({ shopName: customer.shopName, ownerName: customer.ownerName });
+      }
+      if (orCleanup.length > 0) {
+        const cleanupResult = await customerDraftSchema.deleteMany({
+          tenantId: req.user.tenantId,
+          $or: orCleanup
+        });
+        if (cleanupResult.deletedCount > 0) {
+          console.log(`Cleaned up ${cleanupResult.deletedCount} matching draft(s) for customer ${customer.customerCode || customer._id}`);
+        }
+      }
+    } catch (cleanupErr) {
+      console.warn("Matching draft cleanup error:", cleanupErr.message);
     }
 
     const customerObj = customer.toObject();
