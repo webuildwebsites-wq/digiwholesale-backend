@@ -1,5 +1,5 @@
 import express from "express";
-import { createProduct, getProducts, getProductById, updateProduct, deleteProduct, deleteBulkProducts, addInventory, getInventoryByProductId, getProductsByCategory, filterProducts, suggestionProduct, getInventoryByProductCode, getDigiProductNames, bulkUploadProducts, getFrameSunglassProducts } from "../../core/controllers/Product/Product.controller.js";
+import { createProduct, getProducts, getProductById, updateProduct, deleteProduct, deleteBulkProducts, addInventory, getInventoryByProductId, getProductsByCategory, filterProducts, suggestionProduct, getInventoryByProductCode, getDigiProductNames, bulkUploadProducts, getFrameSunglassProducts, getNextProductCode } from "../../core/controllers/Product/Product.controller.js";
 import { searchLensProducts, getLensMatrixData, updateLensMatrix, getLensHistory } from "../../core/controllers/Product/lensMatrix.controller.js";
 import { digiupload } from "../uploads/multer.js";
 import { checkPageAccess, checkPermission } from "../../middlewares/Auth/AdminMiddleware/rbac.middleware.js";
@@ -26,6 +26,9 @@ router.get("/lens/search", checkPageAccess("INVENTORY"), searchLensProducts);
 router.get("/lens/matrix-data", checkPageAccess("INVENTORY"), getLensMatrixData);
 router.get("/lens/history", checkPageAccess("INVENTORY"), getLensHistory);
 router.post("/lens/matrix-update", checkPermission("UPDATE_INVENTORY"), updateLensMatrix);
+
+// Next auto-increment product code for suffix — must be before /:id
+router.get("/next-code", checkPageAccess('INVENTORY'), getNextProductCode);
 
 // Get single product — keep last among GET /:param routes
 router.get("/:id", checkPageAccess('INVENTORY'), getProductById);

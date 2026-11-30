@@ -22,6 +22,49 @@ export const createProduct = async (req, res) => {
       });
     }
 
+    // Auto-resolve suffix if explicitly provided or detected from all product codes
+    let suffix = (req.body.suffix || "").toString().trim().toUpperCase();
+    if (!suffix && products.length > 0 && products.every((p) => p.productCode && /^(\d+)([A-Za-z0-9_-]+)$/.test(p.productCode.trim()))) {
+      const firstMatch = products[0].productCode.trim().match(/^(\d+)([A-Za-z0-9_-]+)$/);
+      const potentialSuffix = firstMatch[2].toUpperCase();
+      const allShareSuffix = products.every((p) => {
+        const m = p.productCode.trim().match(/^(\d+)([A-Za-z0-9_-]+)$/);
+        return m && m[2].toUpperCase() === potentialSuffix;
+      });
+      if (allShareSuffix && (req.body.suffix || products.length > 1)) {
+        suffix = potentialSuffix;
+      }
+    }
+
+    if (suffix) {
+      const escapedSuffix = suffix.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const suffixRegex = new RegExp(`^(\\d+)${escapedSuffix}$`, "i");
+
+      const existingInDb = await DigiProduct.find(
+        {
+          tenantId: req.user.tenantId,
+          productCode: { $regex: suffixRegex },
+        },
+        { productCode: 1 }
+      ).lean();
+
+      let maxNum = 0;
+      for (const item of existingInDb) {
+        const m = item.productCode?.match(suffixRegex);
+        if (m && m[1]) {
+          const val = parseInt(m[1], 10);
+          if (!isNaN(val) && val > maxNum) {
+            maxNum = val;
+          }
+        }
+      }
+
+      const startNum = maxNum + 1;
+      products.forEach((p, idx) => {
+        p.productCode = `${startNum + idx}${suffix}`;
+      });
+    }
+
     for (const p of products) {
       const hasBuyingPrice = p.buyingPrice != null || p.price != null;
       if (
@@ -1241,6 +1284,52 @@ export const bulkUploadProducts = async (req, res) => {
 
     if (!products.length) throw new Error("No products provided");
 
+    // Suffix resolution: from req.body.suffix or auto-detected if codes follow pattern ^\d+[A-Za-z0-9_-]+$
+    let suffix = (req.body.suffix || "").toString().trim().toUpperCase();
+
+    if (!suffix && products.length > 0 && products.every((p) => p.productCode && /^(\d+)([A-Za-z0-9_-]+)$/.test(p.productCode.trim()))) {
+      const firstMatch = products[0].productCode.trim().match(/^(\d+)([A-Za-z0-9_-]+)$/);
+      const potentialSuffix = firstMatch[2].toUpperCase();
+      const allShareSuffix = products.every((p) => {
+        const m = p.productCode.trim().match(/^(\d+)([A-Za-z0-9_-]+)$/);
+        return m && m[2].toUpperCase() === potentialSuffix;
+      });
+      if (allShareSuffix) {
+        suffix = potentialSuffix;
+      }
+    }
+
+    let startNum = 1;
+    if (suffix) {
+      const escapedSuffix = suffix.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const suffixRegex = new RegExp(`^(\\d+)${escapedSuffix}$`, "i");
+
+      const existingInDb = await DigiProduct.find(
+        {
+          tenantId,
+          productCode: { $regex: suffixRegex },
+        },
+        { productCode: 1 }
+      ).session(session);
+
+      let maxNum = 0;
+      for (const item of existingInDb) {
+        const m = item.productCode?.match(suffixRegex);
+        if (m && m[1]) {
+          const val = parseInt(m[1], 10);
+          if (!isNaN(val) && val > maxNum) {
+            maxNum = val;
+          }
+        }
+      }
+
+      startNum = maxNum + 1;
+      // Auto-assign productCode sequentially starting from startNum
+      products.forEach((p, idx) => {
+        p.productCode = `${startNum + idx}${suffix}`;
+      });
+    }
+
     for (const p of products) {
       if (!p.productName || !p.category || (p.price == null && p.buyingPrice == null) || p.mrp == null) {
         throw new Error(
@@ -1430,6 +1519,9 @@ export const bulkUploadProducts = async (req, res) => {
     return res.status(201).json({
       success: true,
       count: saved.length,
+      startNumber: startNum,
+      suffix: suffix || undefined,
+      generatedCodes: saved.map((s) => s.productCode),
       products: saved,
     });
   } catch (err) {
@@ -1441,5 +1533,50 @@ export const bulkUploadProducts = async (req, res) => {
     });
   } finally {
     session.endSession();
+  }
+};
+
+// GET NEXT PRODUCT CODE FOR SUFFIX
+export const getNextProductCode = async (req, res) => {
+  try {
+    const tenantId = req.user?.tenantId;
+    const suffix = (req.query.suffix || "DO").toString().trim().toUpperCase();
+    const escapedSuffix = suffix.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const suffixRegex = new RegExp(`^(\\d+)${escapedSuffix}$`, "i");
+
+    const existingInDb = await DigiProduct.find(
+      {
+        tenantId,
+        productCode: { $regex: suffixRegex },
+      },
+      { productCode: 1 }
+    ).lean();
+
+    let maxNum = 0;
+    for (const item of existingInDb) {
+      const m = item.productCode?.match(suffixRegex);
+      if (m && m[1]) {
+        const val = parseInt(m[1], 10);
+        if (!isNaN(val) && val > maxNum) {
+          maxNum = val;
+        }
+      }
+    }
+
+    const nextNumber = maxNum + 1;
+    const nextCode = `${nextNumber}${suffix}`;
+
+    return res.status(200).json({
+      success: true,
+      suffix,
+      nextNumber,
+      nextCode,
+      count: existingInDb.length,
+    });
+  } catch (error) {
+    return res.status(500).json({
+      success: false,
+      message: error.message,
+    });
   }
 };
