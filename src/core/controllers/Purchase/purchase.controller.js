@@ -16,38 +16,69 @@ import { sendWhatsAppMessage, vendorNewOrderWhatsApp, vendorOrderUpdatedWhatsApp
 const FRAME_SUNGLASS_CATEGORIES = ["FRAME", "SUNGLASS"];
 const LENS_CATEGORIES           = ["LENS", "CONTACT_LENS"];
 
+const normalizePurchaseCategory = (val) => {
+    const upper = (val || "").toString().trim().toUpperCase().replace(/[\s]+/g, "_");
+    if (upper === "CONTACT_LENS" || upper === "CONTACTLENS") return "CONTACT_LENS";
+    if (upper === "FRAMES") return "FRAME";
+    if (upper === "SUNGLASSES") return "SUNGLASS";
+    return upper;
+};
+
+const isLensPurchaseItem = (item, product) => {
+    if (item?.orderType === "RX") return true;
+    const prodCat = normalizePurchaseCategory(product?.category);
+    const itemCat = normalizePurchaseCategory(item?.category);
+    const catToCheck = prodCat || itemCat;
+    if (LENS_CATEGORIES.includes(catToCheck) || catToCheck.includes("LENS")) return true;
+    if (!FRAME_SUNGLASS_CATEGORIES.includes(catToCheck) && (
+        (product?.sph !== undefined && product?.sph !== "") ||
+        (item?.sph !== undefined && item?.sph !== null && item?.sph !== "")
+    )) {
+        return true;
+    }
+    return false;
+};
+
+const resolvePurchaseCategory = (item, product) => {
+    if (item?.orderType === "RX") return "LENS";
+    const prodCat = normalizePurchaseCategory(product?.category);
+    const itemCat = normalizePurchaseCategory(item?.category);
+    return prodCat || itemCat;
+};
+
 const generatePurchaseOrderNumber = () =>
     `PO-${Date.now()}-${Math.floor(1000 + Math.random() * 9000)}`;
 
 const validatePurchaseItem = (item, product) => {
-    const category = (item.category || product.category || "").toUpperCase();
+    const category = resolvePurchaseCategory(item, product);
+    const isLensLike = isLensPurchaseItem(item, product);
 
     if (item.orderType && !["STOCK", "RX"].includes(item.orderType)) {
         return "Invalid orderType";
     }
 
-    if (item.orderType === "RX" && !LENS_CATEGORIES.includes(category)) {
+    if (item.orderType === "RX" && !isLensLike) {
         return "RX orderType is only allowed for LENS category";
     }
 
-    if (FRAME_SUNGLASS_CATEGORIES.includes(category)) {
+    if (FRAME_SUNGLASS_CATEGORIES.includes(category) && !isLensLike) {
         const requiredFields = ["code", "brand", "color", "size", "shape", "dimensions"];
         for (const field of requiredFields) {
-            if (!item[field] && !product[field]) {
+            if (!item[field] && !product?.[field]) {
                 return `${field} is required for ${category}`;
             }
         }
     }
 
     if (LENS_CATEGORIES.includes(category) && item.orderType !== "RX") {
-        if (!item.coating && !product.coating) {
+        if (!item.coating && !product?.coating) {
             return `coating is required for ${category}`;
         }
     }
 
     if (category === "CONTACT_LENS") {
-        if (!item.expiry && !product.expiry) return "expiry is required for CONTACT_LENS";
-        if (!item.disposability && !product.disposability) return "disposability is required for CONTACT_LENS";
+        if (!item.expiry && !product?.expiry) return "expiry is required for CONTACT_LENS";
+        if (!item.disposability && !product?.disposability) return "disposability is required for CONTACT_LENS";
     }
 
     if (item.orderType === "RX") {
@@ -218,7 +249,7 @@ export const createVendorPurchaseItems = async (req, res) => {
                         return sendErrorResponse(res, 400, "INVALID_QUANTITY", `Quantity must be greater than 0 for ${product.productName}`);
                     }
 
-                    const rawCategory     = (item.category || product.category || "").toUpperCase();
+                    const rawCategory     = resolvePurchaseCategory(item, product);
                     const validationError = validatePurchaseItem(item, product);
                     if (validationError) {
                         return sendErrorResponse(res, 400, "VALIDATION_ERROR", `${validationError}. Product: ${product.productName}`);
@@ -245,9 +276,16 @@ export const createVendorPurchaseItems = async (req, res) => {
                         item.shape      = item.shape      || product.shape;
                         item.material   = item.material   || product.material;
                         item.dimensions = item.dimensions || product.dimensions;
+                    } else {
+                        delete item.size;
+                        delete item.dimensions;
+                        delete item.shape;
+                        if (rawCategory !== "CONTACT_LENS") {
+                            delete item.color;
+                        }
                     }
 
-                    if (LENS_CATEGORIES.includes(rawCategory)) {
+                    if (LENS_CATEGORIES.includes(rawCategory) || isLensPurchaseItem(item, product)) {
                         if (item.orderType === "RX") {
                             item.index   = item.index   ?? product.index;
                             item.coating = item.coating || product.coating;

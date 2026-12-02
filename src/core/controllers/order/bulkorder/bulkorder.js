@@ -18,7 +18,6 @@ import { generateLowStockExcel } from "../../../../Utils/excel/generateLowStockE
 import { generatePurchaseOrderExcel } from "../../../../Utils/excel/generatePurchaseOrderExcel.js";
 import { invalidatePDFs } from "../../../services/pdfStorageService.js";
 import { applyPurchaseToVendorLedger } from "../../Purchase/purchase.controller.js";
-import { bucket } from "../../../config/bucket/gcs.js";
 
 const sendLowStockAlerts = async ({ orders, productMap, customerName, orderNumber }) => {
     try {
@@ -156,6 +155,37 @@ const sendLowStockAlerts = async ({ orders, productMap, customerName, orderNumbe
 
 const FRAME_SUNGLASS_CATEGORIES = ["FRAME", "SUNGLASS"];
 const LENS_CATEGORIES           = ["LENS", "CONTACT_LENS"];
+
+const normalizeCategoryName = (val) => {
+    const upper = (val || "").toString().trim().toUpperCase().replace(/[\s]+/g, "_");
+    if (upper === "CONTACT_LENS" || upper === "CONTACTLENS") return "CONTACT_LENS";
+    if (upper === "FRAMES") return "FRAME";
+    if (upper === "SUNGLASSES") return "SUNGLASS";
+    return upper;
+};
+
+const isLensProductOrItem = (item, product) => {
+    if (item?.orderType === "RX") return true;
+    const prodCat = normalizeCategoryName(product?.category);
+    const itemCat = normalizeCategoryName(item?.category);
+    const catToCheck = prodCat || itemCat;
+    if (LENS_CATEGORIES.includes(catToCheck) || catToCheck.includes("LENS")) return true;
+    if (!FRAME_SUNGLASS_CATEGORIES.includes(catToCheck) && (
+        (product?.sph !== undefined && product?.sph !== "") ||
+        (item?.sph !== undefined && item?.sph !== null && item?.sph !== "")
+    )) {
+        return true;
+    }
+    return false;
+};
+
+const resolveOrderItemCategory = (item, product) => {
+    if (item?.orderType === "RX") return "LENS";
+    const prodCat = normalizeCategoryName(product?.category);
+    const itemCat = normalizeCategoryName(item?.category);
+    if (prodCat) return prodCat;
+    return itemCat;
+};
 
 const generateOrderNumber = () => `BO-${Date.now()}-${Math.floor(1000 + Math.random() * 9000)}`;
 
@@ -299,6 +329,10 @@ const createStockVendorPurchaseOrders = async ({ bulkOrder, tenantId, createdBy 
                     });
                 }
 
+                const itemCat = normalizeCategoryName(item.category);
+                const isFrameItem = FRAME_SUNGLASS_CATEGORIES.includes(itemCat);
+                const isContactLensItem = itemCat === "CONTACT_LENS";
+
                 vendorItemsMap.get(vendorId).items.push({
                     productId:       item.productId   || null,
                     isNewProduct:    false,
@@ -308,11 +342,11 @@ const createStockVendorPurchaseOrders = async ({ bulkOrder, tenantId, createdBy 
                     unit:            item.unit        || "PIECE",
                     brand:           item.brand       || "",
                     code:            item.code        || "",
-                    color:           item.color       || "",
-                    size:            item.size        || "",
-                    shape:           item.shape       || "",
+                    color:           (isFrameItem || isContactLensItem) ? (item.color || "") : "",
+                    size:            isFrameItem ? (item.size || "") : "",
+                    shape:           isFrameItem ? (item.shape || "") : "",
                     material:        item.material    || "",
-                    dimensions:      item.dimensions  || "",
+                    dimensions:      isFrameItem ? (item.dimensions || "") : "",
                     price:           item.price       ?? 0,
                     mrp:             item.mrp         ?? 0,
                     gst:             item.gst         ?? 0,
@@ -511,7 +545,8 @@ Thank you,
 };
 
 const validateItemByCategory = (item, product) => {
-    const category = (item.category || product.category || "").toUpperCase();
+    const category = resolveOrderItemCategory(item, product);
+    const isLensLike = isLensProductOrItem(item, product);
 
     // if (!VALID_CATEGORIES.includes(category)) {
     //     return `Invalid category "${category}"`;
@@ -521,36 +556,36 @@ const validateItemByCategory = (item, product) => {
         return "Invalid orderType";
     }
 
-    if (item.orderType === "RX" && category !== "LENS") {
+    if (item.orderType === "RX" && !isLensLike) {
         return "RX orderType is only allowed for LENS category";
     }
 
-    if (FRAME_SUNGLASS_CATEGORIES.includes(category)) {
+    if (FRAME_SUNGLASS_CATEGORIES.includes(category) && !isLensLike) {
         const requiredFields = ["code", "brand", "color", "size", "shape", "dimensions"];
         for (const field of requiredFields) {
-            if (!item[field] && !product[field]) {
+            if (!item[field] && !product?.[field]) {
                 return `${field} is required for ${category}`;
             }
         }
     }
 
     if (LENS_CATEGORIES.includes(category) && item.orderType !== "RX") {
-        if (item.sph === undefined && item.sph === null && product.sph === undefined) {
+        if (item.sph === undefined && item.sph === null && product?.sph === undefined) {
             return `sph is required for ${category}`;
         }
-        // if (!item.tint && !product.tint) {
+        // if (!item.tint && !product?.tint) {
         //     return `tint is required for ${category}`;
         // }
-        if (!item.coating && !product.coating) {
+        if (!item.coating && !product?.coating) {
             return `coating is required for ${category}`;
         }
     }
 
     if (category === "CONTACT_LENS") {
-        if (!item.expiry && !product.expiry) {
+        if (!item.expiry && !product?.expiry) {
             return "expiry is required for CONTACT_LENS";
         }
-        if (!item.disposability && !product.disposability) {
+        if (!item.disposability && !product?.disposability) {
             return "disposability is required for CONTACT_LENS";
         }
     }
@@ -876,7 +911,7 @@ export const createBulkOrder = async (req, res) => {
                     return sendErrorResponse(res, 400, "INVALID_QUANTITY", `Quantity must be greater than 0 for ${item.itemName || item.productId}`);
                 }
 
-                const rawCategory     = (item.category || product?.category || "").toUpperCase();
+                const rawCategory     = resolveOrderItemCategory(item, product);
                 const validationError = validateItemByCategory(item, product);
 
                 if (validationError) {
@@ -1030,9 +1065,17 @@ export const createBulkOrder = async (req, res) => {
                     item.shape       = item.shape       || product?.shape;
                     item.material    = item.material    || product?.material;
                     item.dimensions  = item.dimensions  || product?.dimensions;
+                } else {
+                    // Size, dimensions, shape (and color for non-contact lenses) are frame-only fields
+                    delete item.size;
+                    delete item.dimensions;
+                    delete item.shape;
+                    if (rawCategory !== "CONTACT_LENS") {
+                        delete item.color;
+                    }
                 }
 
-                if (LENS_CATEGORIES.includes(rawCategory)) {
+                if (LENS_CATEGORIES.includes(rawCategory) || isLensProductOrItem(item, product)) {
                     if (item.orderType === "RX") {
                         item.index   = item.index   ?? product?.index;
                         item.coating = item.coating || product?.coating;
