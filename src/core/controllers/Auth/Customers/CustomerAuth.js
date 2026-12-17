@@ -115,7 +115,7 @@ export const customerLogin = async (req, res) => {
 
 export const customerBasicRegistration = async (req, res) => {
   try {
-    const {
+    let {
       businessType,
       businessTypeRefId,
       zone,
@@ -465,7 +465,7 @@ export const customerBasicRegistration = async (req, res) => {
 
       // Sales Person Input Fields
       proprietorName: proprietorName,
-      firmName: firmName.trim(),
+      firmName: firmName ? firmName.trim() : undefined,
       chequeDetails: Array.isArray(chequeDetails)
         ? chequeDetails.filter(c => (c.chequeNumber && c.chequeNumber.trim() !== "") || (c.chequeImage && c.chequeImage.trim() !== ""))
         : [],
